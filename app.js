@@ -65,10 +65,12 @@ function draw(tm, easy) {
   const inPlay = new Set(G.teams.flatMap(x => x.line.map(l => l.id)));
   if (G.song) inPlay.add(G.song.id);
   let pool = eligible(tm, c).filter(s => !G.used.includes(s.id) && !inPlay.has(s.id));
-  if (!pool.length) { // alles gespielt: nur den Stapel dieses Teams neu mischen
-    const mine = new Set(eligible(tm, c).map(s => s.id));
-    G.used = G.used.filter(id => !mine.has(id));
-    pool = eligible(tm, c).filter(s => !inPlay.has(s.id));
+  if (!pool.length) { // alles gespielt: die laengst gehoerte Haelfte dieses Stapels kommt zurueck
+    const mine = G.used.filter(id => eligible(tm, c).some(s => s.id === id)); // aelteste zuerst
+    const free = new Set(mine.slice(0, Math.ceil(mine.length / 2)));          // die zuletzt gehoerten bleiben noch gesperrt
+    G.used = G.used.filter(id => !free.has(id));
+    pool = eligible(tm, c).filter(s => free.has(s.id) && !inPlay.has(s.id));
+    if (!pool.length) pool = eligible(tm, c).filter(s => !inPlay.has(s.id)); // winziger Stapel
   }
   if (easy) { const e = pool.filter(s => s.f === 1); if (e.length) pool = e; }
   const ex = pool.filter(s => tm.expert.includes(decade(s.y))), rest = pool.filter(s => !tm.expert.includes(decade(s.y)));
@@ -432,7 +434,7 @@ document.addEventListener('click', e => {
   if (act === 'quit') return quitDialog();
   if (act === 'quityes' || act === 'again') { if (dlg.open) dlg.close(); stopAudio(); G = null; hist = []; persist(); screen = 'setup'; render(); return window.scrollTo(0, 0); }
   if (act === 'physsteal') return cardDialog();
-  if (act === 'undo') { const old = G.song?.id; G = JSON.parse(hist.pop()); if (G.song?.id !== old) setAudio(); dlg.close(); persist(); return render(); }
+  if (act === 'undo') { const old = G.song?.id; G = JSON.parse(hist.pop()); G.used = [...new Set([...G.used, ...load('played', [])])]; if (G.song?.id !== old) setAudio(); dlg.close(); persist(); return render(); }
   if (act === 'resume') { screen = 'game'; setAudio(); render(); return window.scrollTo(0, 0); }
   if (act === 'start') {
     const bad = cfg.teams.find(x => !x.phys && eligible(x, cfg).length < 30);
