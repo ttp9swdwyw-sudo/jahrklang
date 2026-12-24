@@ -190,8 +190,8 @@ async function resolve(song, fresh) { // -> Adresse der Hoerprobe oder ''
 function setAudio() {
   clearTimeout(watch); audio.pause(); audioState = 'idle'; audioFail = false; heard = false; taps = [];
   if (!G?.song) return;
-  audio.removeAttribute('src');
-  if (!DIRECT) { audio.src = 'audio/' + G.song.id; audio.load(); }
+  if (DIRECT) audio.removeAttribute('src'); else audio.src = 'audio/' + G.song.id;
+  audio.load(); // vorigen Song sofort verwerfen, auch die Fortschrittsanzeige
   new Image().src = coverUrl(G.song);
   prepare(G.song);
 }
