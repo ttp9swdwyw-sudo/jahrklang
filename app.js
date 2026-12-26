@@ -1,8 +1,9 @@
 'use strict';
+const VERSION = '1.5', STAND = '26.12.2026'; // bei jeder Aenderung hochzaehlen, auch ?v= in index.html
 /* ---------- Grundlagen ---------- */
 const $ = s => document.querySelector(s);
 const app = $('#app'), dlg = $('#dlg'), audio = $('#audio');
-const MAX_TOKENS = 5, BUY = 3;
+const MAX_TOKENS = 5, BUY = 3, MAX_TEAMS = 4;
 const DECADES = [0, 1960, 1970, 1980, 1990, 2000, 2010, 2020];
 const decade = y => y < 1960 ? 0 : Math.min(2020, Math.floor(y / 10) * 10);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -25,16 +26,38 @@ let banned = new Set(load('banned', []));
 /* ---------- Regeln / Voreinstellungen je Modus ---------- */
 const team = (nameKey, home, stacks, expert, extra = {}) => ({ nameKey, name: '', home, stacks, expert, tol: 0, ...extra });
 function preset(mode) {
-  const base = { mode, goal: 10, tokens: 2, share: 50, depth: 1, steal: true, culture: true, naming: 0 };
+  const base = { v: 2, mode, goal: 10, tokens: 2, share: 50, depth: 1, steal: false, buy: 'rand', culture: true, naming: 0 };
   if (mode === 'duel') base.teams = [team('tn_de', 'de', ['de'], [1980, 2010]), team('tn_cn', 'cn', ['cn'], [2000, 2010])];
   if (mode === 'mix') base.teams = [team('tn_a', 'mix', ['cn', 'de', 'int'], [2000]), team('tn_b', 'mix', ['cn', 'de', 'int'], [2010])];
-  if (mode === 'coop') { base.teams = [team('tn_all', 'mix', ['cn', 'de', 'int'], [2000, 2010])]; base.tokens = 5; base.steal = false; }
+  if (mode === 'coop') { base.teams = [team('tn_all', 'mix', ['cn', 'de', 'int'], [2000, 2010])]; base.tokens = 5; }
   if (mode === 'hybrid') base.teams = [team('tn_cn', 'cn', ['cn'], [2000, 2010]), team('tn_phys', 'de', [], [], { phys: true })];
+  base.teams.forEach((x, i) => { x.c = mode === 'coop' ? 2 : i; });
   return base;
 }
+// Farbe (0 rot, 1 blau, 2 gruen, 3 lila) gehoert fest zum Team, auch wenn ein anderes entfernt wird
+const COLOR_NAMES = ['tn_a', 'tn_b', 'tn_c', 'tn_d'];
+function addTeam(c) {
+  const free = COLOR_NAMES.findIndex((_, i) => !c.teams.some(x => x.c === i));
+  const tm = team(COLOR_NAMES[free], 'mix', ['cn', 'de', 'int'], [2000], { c: free });
+  const phys = c.teams.findIndex(x => x.phys);
+  c.teams.splice(phys < 0 ? c.teams.length : phys, 0, tm); // das Kartenteam bleibt zuletzt
+}
+const canAdd = c => c.mode !== 'coop' && c.teams.length < MAX_TEAMS;
+const canRemove = c => c.mode !== 'coop' && c.teams.length > 2;
 let cfg = load('cfg', null) || preset('duel');
+if (cfg.v !== 2) { // Einstellungen aus einer aelteren Version
+  cfg.teams.forEach((x, i) => { x.c ??= cfg.mode === 'coop' ? 2 : i; });
+  Object.assign(cfg, { v: 2, steal: false, buy: 'rand' }); save('cfg', cfg);
+}
 let G = load('game', null);       // laufendes Spiel
 let hist = load('hist', []);      // Schnappschüsse für "Schritt zurück"
+if (G && !G.steals) { // laufendes Spiel aus einer aelteren Version (immer hoechstens zwei Teams)
+  const o = 1 - G.active;
+  G.teams.forEach((x, i) => { x.c ??= G.cfg.mode === 'coop' ? 2 : i; });
+  G.steals = G.steal != null ? { [o]: G.steal } : {}; G.thief = G.teams[o] ? o : null; G.named = '';
+  if (G.result) G.result.stolen = G.result.stolen ? o : null;
+  hist = [];
+}
 let screen = 'setup';
 let audioState = 'idle', audioFail = false;
 
@@ -89,58 +112,61 @@ const fits = (line, gap, y, tol) => {
 const insert = (line, card) => { let i = line.findIndex(c => c.y > card.y); if (i < 0) i = line.length; line.splice(i, 0, card); };
 const addTokens = (tm, n) => { tm.tokens = Math.max(0, Math.min(MAX_TOKENS, tm.tokens + n)); };
 const active = () => G.teams[G.active];
-const rival = () => G.teams.length > 1 ? G.teams[1 - G.active] : null;
+const others = () => G.teams.slice(1).map((_, k) => (G.active + 1 + k) % G.teams.length); // Nummern, in Spielreihenfolge
+const thieves = () => G.cfg.steal ? others().filter(i => G.teams[i].phys || G.teams[i].tokens > 0) : [];
+const helpers = () => others().filter(i => !G.teams[i].phys);   // wer beim Zug des Kartenteams mitraten kann
+const thief = () => G.teams[G.thief];
+const physTeam = () => G.teams.find(x => x.phys);
 const foreign = (tm, s) => (tm.home === 'cn' && s.o === 'de') || (tm.home === 'de' && s.o === 'cn');
 
 function newGame() {
-  G = { cfg: JSON.parse(JSON.stringify(cfg)), used: load('played', []), active: 0, song: null, phase: 'listen', gap: null, steal: null, named: '', result: null };
+  G = { cfg: JSON.parse(JSON.stringify(cfg)), used: load('played', []), active: 0, song: null, phase: 'listen', gap: null, steals: {}, thief: null, named: '', result: null };
   G.teams = G.cfg.teams.map(x => ({ ...x, tokens: G.cfg.tokens, line: [] }));
   G.teams.forEach(tm => { if (!tm.phys) insert(tm.line, draw(tm, true)); });
-  if (G.teams.length > 1 && !G.teams[1].phys) G.active = Math.random() < .5 ? 0 : 1;
+  G.active = Math.floor(Math.random() * G.teams.filter(x => !x.phys).length); // das Kartenteam steht immer hinten
   hist = [];
   beginTurn();
 }
 function beginTurn() {
-  G.gap = G.steal = G.result = null; G.named = '';
-  if (active().phys) { G.phase = 'phys'; G.song = null; stopAudio(); }
+  G.gap = G.thief = G.result = null; G.steals = {}; G.named = '';
+  if (active().phys) { G.phase = 'phys'; G.thief = helpers()[0]; G.song = null; stopAudio(); }
   else { G.phase = 'listen'; G.song = draw(active()); setAudio(); }
 }
 function snap() { hist.push(JSON.stringify(G)); if (hist.length > 12) hist.shift(); }
 function persist() { save('game', G); save('hist', hist); }
 
-const canSteal = () => { const r = rival(); return G.cfg.steal && r && (r.phys || r.tokens > 0); };
+const canSteal = () => thieves().length > 0;
 
 function revealSong() {
-  const a = active(), r = rival(), s = G.song;
+  const a = active(), s = G.song;
   const ok = fits(a.line, G.gap, s.y, a.tol);
   const exact = fits(a.line, G.gap, s.y, 0);
-  let stolen = false;
-  if (G.steal !== null) {
-    if (!r.phys) addTokens(r, -1);
-    stolen = !ok && fits(a.line, G.steal, s.y, r.tol);
-  }
-  G.result = { ok, tolerance: ok && !exact, stolen };
+  const tried = others().filter(i => G.steals[i] != null);
+  tried.forEach(i => { if (!G.teams[i].phys) addTokens(G.teams[i], -1); });
+  const hit = ok ? undefined : tried.find(i => fits(a.line, G.steals[i], s.y, G.teams[i].tol)); // bei Gleichstand das naechste Team
+  G.result = { ok, tolerance: ok && !exact, stolen: hit ?? null };
   G.phase = 'reveal';
 }
 /* Auswahl "Wer hat es erkannt?" -> [{key, label, team, n}] */
 function nameOptions() {
-  const c = G.cfg, a = active(), r = rival(), s = G.song, out = [];
+  const c = G.cfg, a = active(), s = G.song, out = [];
+  if (G.result.bought) return out;
   const bonusSong = c.culture && s.o !== 'int';
   const own = c.naming ? 0 : 1;
   if (a.home === 'mix') {
     out.push({ key: 'a', team: G.active, n: own });
     if (bonusSong) out.push({ key: 'a2', team: G.active, n: 2, group: true });
   } else out.push({ key: 'a', team: G.active, n: c.culture && foreign(a, s) ? 2 : own });
-  if (r && !r.phys && c.culture && foreign(r, s)) out.push({ key: 'r', team: 1 - G.active, n: 2 });
+  if (c.culture) helpers().filter(i => foreign(G.teams[i], s)).forEach(i => out.push({ key: 'r' + i, team: i, n: 2 }));
   return out;
 }
 function finishTurn() {
-  const c = G.cfg, a = active(), r = rival(), s = G.song, res = G.result;
+  const c = G.cfg, a = active(), s = G.song, res = G.result, r = G.teams[res.stolen];
   const opt = nameOptions().find(o => o.key === G.named);
   if (opt) addTokens(G.teams[opt.team], opt.n);
-  const namedOk = !c.naming || (opt && opt.team === G.active);
+  const namedOk = res.bought || !c.naming || (opt && opt.team === G.active);
   if (res.ok && namedOk) insert(a.line, s);
-  else if (res.stolen && !r.phys) insert(r.line, s);
+  else if (r && !r.phys) insert(r.line, s);
   if (c.mode === 'coop' && !(res.ok && namedOk)) addTokens(a, -1);
   if (checkEnd()) return;
   G.active = (G.active + 1) % G.teams.length;
@@ -279,16 +305,16 @@ function setupView() {
   const onoff = [['1', t('on')], ['0', t('off')]];
   const digital = c.teams.filter(x => !x.phys);
   return `<div class="setup">
-  <header><div class="hero"><h1>Jahrklang <span lang="zh">听年</span></h1><p>${t('tagline', { n: c.goal })}</p>${langSeg()}</div><div class="herodisc" aria-hidden="true">${vinyl()}</div></header>
+  <header><div class="hero"><h1>Jahrklang <span lang="zh">听年</span></h1><p>${t('tagline', { n: c.goal })}</p>${langSeg()}<p class="ver">Version ${VERSION} · ${STAND} · ${SONGS.length} Songs</p></div><div class="herodisc" aria-hidden="true">${vinyl()}</div></header>
   ${G && G.phase !== 'end' ? `<button type="button" class="big alt" data-act="resume">${t('resume')}</button>` : ''}
   <section><h2>${t('mode')}</h2><div class="modes">${['duel', 'mix', 'coop', 'hybrid'].map(m => `<button type="button" data-act="mode" data-v="${m}" aria-pressed="${c.mode === m}">${ART[m]}<b>${t('m_' + m)}</b><span>${t('m_' + m + '_d')}</span></button>`).join('')}</div></section>
-  <section><h2>${t(digital.length > 1 ? 'teams' : 'team')}</h2><div class="teams n${digital.length}">${c.teams.map((x, i) => x.phys ? '' : `<div class="teamcfg c${c.mode === 'coop' ? 2 : i}">
+  <section><h2>${t(digital.length > 1 ? 'teams' : 'team')}</h2><div class="teams n${digital.length}">${c.teams.map((x, i) => x.phys ? '' : `<div class="teamcfg c${x.c}">
     <input type="text" maxlength="20" data-name="${i}" value="${esc(x.name)}" placeholder="${esc(plain(x.nameKey))}" aria-label="${plain('team')}">
     ${c.mode === 'coop' ? '' : `<h3>${t('home')}</h3>${`<div class="seg">${['de', 'cn', 'mix'].map(h => `<button type="button" data-act="home" data-i="${i}" data-v="${h}" aria-pressed="${x.home === h}">${t('home_' + h)}</button>`).join('')}</div>`}`}
     <h3>${t('stacks')}</h3>${chips('stack', i, ['cn', 'de', 'int'].map(o => [o, t('o_' + o)]), x.stacks)}
     <h3>${t('expert')}</h3><p>${t('expert_d')}</p>${chips('expert', i, DECADES.map(d => [d, t('d' + d)]), x.expert)}
     <h3>${t('tol')}</h3><div class="seg">${[0, 1, 2, 3].map(n => `<button type="button" data-act="tol" data-i="${i}" data-v="${n}" aria-pressed="${x.tol === n}">${n ? t('tolN', { n }) : t('tol0')}</button>`).join('')}</div>
-    <p class="count">${t('songsAvail', { n: eligible(x, c).length })}</p></div>`).join('')}</div></section>
+    <div class="teamfoot"><p class="count">${t('songsAvail', { n: eligible(x, c).length })}</p>${canRemove(c) ? `<button type="button" class="plain" data-act="delteam" data-i="${i}">${t('delTeam')}</button>` : ''}</div></div>`).join('')}</div>${canAdd(c) ? `<button type="button" class="plain addteam" data-act="addteam">${t('addTeam')}</button>` : ''}</section>
   <section><h2>${t('rules')}</h2><div class="rules">
     ${row('goal', seg('goal', [5, 7, 10, 12].map(n => [n, n]), c.goal))}
     ${row('tokens', seg('tokens', [0, 1, 2, 3, 5].map(n => [n, n]), c.tokens))}
@@ -296,6 +322,7 @@ function setupView() {
     ${row('depth', seg('depth', [1, 2, 3].map(n => [n, t('depth' + n)]), c.depth))}
     ${row('naming', seg('naming', [[0, t('naming0')], [1, t('naming1')]], c.naming))}
     ${c.mode === 'coop' ? '' : row('steal', seg('steal', onoff, c.steal ? 1 : 0), 'steal_d')}
+    ${row('buyRule', seg('buyrule', [['rand', t('buyRand')], ['cur', t('buyCur')]], c.buy), c.buy === 'cur' ? 'buyCur_d' : 'buyRand_d')}
     ${row('culture', seg('culture', onoff, c.culture ? 1 : 0), 'culture_d')}
     ${banned.size ? `<div class="row"><h3>${t('banned', { n: banned.size })}</h3><button type="button" class="plain" data-act="unban">${t('restore')}</button></div>` : ''}
   </div></section>
@@ -316,8 +343,9 @@ function lineHtml(tm, pickable, extra) { // extra: gerade aufgedeckter Song, ste
     if (pickable) {
       const v = { a: L[i - 1]?.y, b: L[i]?.y };
       const lab = i === 0 ? plain('gapBefore', v) : i === L.length ? plain('gapAfter', v) : plain('gapBetween', v);
-      const mine = G.gap === i, st = G.steal === i, lockd = G.phase === 'steal' && mine;
-      out.push(`<button type="button" class="gap ${mine ? 'mine' : ''} ${st ? 'steal' : ''}" data-act="gap" data-v="${i}" aria-label="${esc(lab)}" aria-pressed="${G.phase === 'steal' ? st : mine}" ${lockd ? 'disabled' : ''}>${mine || st ? '?' : ''}</button>`);
+      const mine = G.gap === i, by = Object.keys(G.steals).find(k => G.steals[k] === i), st = by !== undefined;
+      const lockd = G.phase === 'steal' && (mine || (st && +by !== G.thief));
+      out.push(`<button type="button" class="gap ${mine ? 'mine' : ''} ${st ? 'steal' : ''}" data-act="gap" data-v="${i}" aria-label="${esc(lab)}" aria-pressed="${G.phase === 'steal' ? st : mine}" ${lockd ? 'disabled' : ''}>${mine || st ? '?' : ''}${st && G.teams.length > 2 ? `<small>${teamHtml(G.teams[by])}</small>` : ''}</button>`);
     }
     if (L[i]) out.push(cardHtml(L[i], extra && L[i] === extra.card ? extra.cls : ''));
     if (i === L.length && units.length) units[i - 1] += out.join(''); // letzte Luecke bricht nie allein um
@@ -333,9 +361,11 @@ const player = () => `<div class="player" data-state="${audioState}"><button typ
 const confetti = () => `<div class="confetti" aria-hidden="true">${Array.from({ length: 44 }, (_, i) => `<i style="left:${(i * 37) % 100}%;--c:${i % 5};animation-delay:${((i * 13) % 20) / 10}s;animation-duration:${2.6 + (i % 7) * .3}s"></i>`).join('')}</div>`;
 
 function gameView() {
-  const c = G.cfg, a = active(), r = rival();
-  const color = c.mode === 'coop' ? 2 : G.phase === 'steal' && !r.phys ? 1 - G.active : G.active;
-  const bar = `<header class="bar">${G.teams.map((x, i) => `<div class="score ${i === G.active && G.phase !== 'end' ? 'act' : ''}"><b>${teamHtml(x)}</b>${x.phys ? '' : `<span class="cnt" role="img" aria-label="${plain('cards', { n: x.line.length, g: c.goal })}">${x.line.length} / ${c.goal}</span>${dots(x.tokens)}`}</div>`).join('')}<div class="tools"><button type="button" class="ghost" data-act="menu">${t('menu')}</button></div></header>`;
+  const c = G.cfg, a = active();
+  const color = (G.phase === 'steal' && !thief().phys ? thief() : a).c;
+  // Teamauswahl beim Klauen und beim Zug des Kartenteams, nur wenn es etwas zu waehlen gibt
+  const pick = list => list.length < 2 ? '' : `<div class="chips named">${list.map(i => `<button type="button" data-act="thief" data-v="${i}" aria-pressed="${G.thief === i}">${teamHtml(G.teams[i])}</button>`).join('')}</div>`;
+  const bar = `<header class="bar n${G.teams.length}">${G.teams.map((x, i) => `<div class="score ${i === G.active && G.phase !== 'end' ? 'act' : ''}"><b>${teamHtml(x)}</b>${x.phys ? '' : `<span class="cnt" role="img" aria-label="${plain('cards', { n: x.line.length, g: c.goal })}">${x.line.length} / ${c.goal}</span>${dots(x.tokens)}`}</div>`).join('')}<div class="tools"><button type="button" class="ghost" data-act="menu">${t('menu')}</button></div></header>`;
   let body = '';
   const fail = audioFail ? `<div class="notice" role="alert"><p>${t('audioErr')}</p><div class="acts"><button type="button" class="big" data-act="freeskip">${t('freeSkip')}</button><button type="button" class="plain" data-act="retry">${t('retry')}</button></div></div>` : '';
 
@@ -344,31 +374,32 @@ function gameView() {
     body = `<div class="stage">${player()}<div class="say"><h1>${t('turn', { t: nm(a) })}</h1><p>${t(G.gap === null ? 'listen' : 'placed')}</p>${fail}
       <div class="acts"><button type="button" class="big" data-act="lock" ${G.gap === null ? 'disabled' : ''}>${t(canSteal() ? 'lock' : 'reveal')}</button>
       <button type="button" class="plain" data-act="skip" ${a.tokens < skipMin ? 'disabled' : ''}>${t('skip')}<small>${tokenText(1)}</small></button>
-      <button type="button" class="plain" data-act="buy" ${a.tokens < BUY + (c.mode === 'coop' ? 1 : 0) ? 'disabled' : ''}>${t('buy')}<small>${tokenText(BUY)}</small></button></div></div></div>${lineHtml(a, true)}`;
+      <button type="button" class="plain" data-act="buy" ${a.tokens < BUY + (c.mode === 'coop' ? 1 : 0) ? 'disabled' : ''}>${t(c.buy === 'cur' ? 'buyThis' : 'buy')}<small>${tokenText(BUY)}</small></button></div></div></div>${lineHtml(a, true)}`;
   } else if (G.phase === 'steal') {
-    body = `<div class="stage">${player()}<div class="say"><h1>${t('stealAsk', { t: nm(r) })}</h1><p>${t(r.phys ? 'stealHintPhys' : 'stealHint')}</p>${fail}
-      <div class="acts"><button type="button" class="big" data-act="reveal">${t(G.steal === null ? 'reveal' : 'stealGo')}</button></div></div></div>${lineHtml(a, true)}`;
+    const list = thieves(), many = list.length > 1, r = thief();
+    body = `<div class="stage">${player()}<div class="say"><h1>${many ? t('stealWho') : t('stealAsk', { t: nm(r) })}</h1><p>${t(r.phys ? 'stealHintPhys' : many ? 'stealHintN' : 'stealHint')}</p>${pick(list)}${fail}
+      <div class="acts"><button type="button" class="big" data-act="reveal">${t(Object.keys(G.steals).length ? 'stealGo' : 'reveal')}</button></div></div></div>${lineHtml(a, true)}`;
   } else if (G.phase === 'reveal') {
-    const s = G.song, res = G.result, q = encodeURIComponent(s.a + ' ' + s.t), opts = nameOptions();
-    const head = res.ok ? t('right') : res.stolen ? (r.phys ? t('stolenPhys') : t('stolen', { t: nm(r) })) : t('wrong');
+    const s = G.song, res = G.result, r = G.teams[res.stolen], ph = physTeam(), q = encodeURIComponent(s.a + ' ' + s.t), opts = nameOptions();
+    const head = res.bought ? t('bought') : res.ok ? t('right') : r ? (r.phys ? t('stolenPhys') : t('stolen', { t: nm(r) })) : t('wrong');
     body = `<div class="stage rev"><div class="reveal" data-state="${audioState}"><div class="album">${vinyl()}${sleeve(s)}<b class="tag">${s.y}</b></div><div class="info"><h2 ${s.o === 'cn' ? 'lang="zh"' : ''}>${esc(s.t)}</h2>${s.p && s.p !== s.t ? `<p>${esc(s.p)}</p>` : ''}${lang !== 'zh' && s.m && s.m !== s.t ? `<p>„${esc(s.m)}“</p>` : ''}<p class="ar">${esc(s.a)}</p></div></div>
       <div class="say"><h1 role="status">${head}</h1>${res.tolerance ? `<p>${t('nearly')}</p>` : ''}
-      <h3>${t('whoNamed')}</h3>${c.naming && res.ok ? `<p>${t('mustName')}</p>` : ''}
-      <div class="chips named"><button type="button" data-act="named" data-v="" aria-pressed="${!G.named}">${t('nobody')}</button>${opts.map(o => `<button type="button" data-act="named" data-v="${o.key}" aria-pressed="${G.named === o.key}">${o.group ? t('otherGroup') : o.n ? t('named', { t: nm(G.teams[o.team]), n: o.n }) : t('namedReq', { t: nm(G.teams[o.team]) })}</button>`).join('')}</div>
-      ${r?.phys && c.culture && foreign(r, s) ? `<p>${t('physBonus')}</p>` : ''}
+      ${res.bought ? '' : `<h3>${t('whoNamed')}</h3>${c.naming && res.ok ? `<p>${t('mustName')}</p>` : ''}
+      <div class="chips named"><button type="button" data-act="named" data-v="" aria-pressed="${!G.named}">${t('nobody')}</button>${opts.map(o => `<button type="button" data-act="named" data-v="${o.key}" aria-pressed="${G.named === o.key}">${o.group ? t('otherGroup') : o.n ? t('named', { t: nm(G.teams[o.team]), n: o.n }) : t('namedReq', { t: nm(G.teams[o.team]) })}</button>`).join('')}</div>`}
+      ${ph && c.culture && foreign(ph, s) ? `<p>${t('physBonus')}</p>` : ''}
       <div class="acts"><button type="button" class="big" data-act="next">${t('next')}</button>${player()}</div>
       <p class="links">${t('full')} <a target="_blank" rel="noopener" href="https://music.youtube.com/search?q=${q}">YouTube Music</a> <a target="_blank" rel="noopener" href="https://open.spotify.com/search/${q}">Spotify</a> <button type="button" class="link" data-act="ban" ${banned.has(s.id) ? 'disabled' : ''}>${t(banned.has(s.id) ? 'banDone' : 'ban')}</button></p></div></div>${lineHtml(a, false, { card: s, cls: res.ok ? 'new' : 'miss' })}`;
   } else if (G.phase === 'phys') {
-    const d = rival();
-    body = `<div class="stage"><div class="say"><h1>${t('physTurn')}</h1><p>${t('physHint', { t: nm(d) })}</p>
+    const list = helpers(), many = list.length > 1, d = thief(), after = G.teams[others()[0]];
+    body = `<div class="stage"><div class="say"><h1>${t('physTurn')}</h1><p>${many ? t('physHintN') : t('physHint', { t: nm(d) })}</p>${pick(list)}
       <div class="acts">${c.steal ? `<button type="button" class="plain" data-act="physsteal" ${d.tokens < 1 ? 'disabled' : ''}>${t('physSteal')}<small>−1</small></button><button type="button" class="plain" data-act="physmiss" ${d.tokens < 1 ? 'disabled' : ''}>${t('physMiss')}<small>−1</small></button>` : ''}
       ${c.culture ? `<button type="button" class="plain" data-act="physknow" ${d.tokens >= MAX_TOKENS ? 'disabled' : ''}>${t('physKnow')}<small>+2</small></button>` : ''}
-      <button type="button" class="big" data-act="physdone">${t('physDone')}</button></div></div></div>${lineHtml(d, false)}`;
+      <button type="button" class="big" data-act="physdone">${many ? t('turn', { t: nm(after) }) : t('physDone')}</button></div></div></div>${lineHtml(d, false)}`;
   } else {
     const w = G.winner;
     body = `${w >= 0 ? confetti() : ''}<div class="stage"><div class="say"><h1>${c.mode === 'coop' ? t(w < 0 ? 'coopLose' : 'coopWin') : t('win', { t: nm(G.teams[w]) })}</h1><div class="acts"><button type="button" class="big" data-act="again">${t('again')}</button></div></div></div>${G.teams.filter(x => !x.phys).sort((x, y) => y.line.length - x.line.length).map(x => `<h2 class="lh">${teamHtml(x)}</h2>${lineHtml(x, false)}`).join('')}`;
   }
-  return `<div class="game c${G.phase === 'end' ? (c.mode === 'coop' ? 2 : G.winner) : color}">${bar}${body}</div>`;
+  return `<div class="game c${G.phase === 'end' ? (G.teams[Math.max(0, G.winner)].c) : color}">${bar}${body}</div>`;
 }
 
 let lastKey = '';
@@ -393,7 +424,7 @@ dlg.addEventListener('submit', e => {
   const f = new FormData(e.target), y = +f.get('y'), max = new Date().getFullYear() + 1;
   if (!Number.isInteger(y) || y < 1900 || y > max) { dlg.querySelector('.err').innerHTML = t('badYear', { n: max }); return; }
   snap();
-  const d = rival(); addTokens(d, -1); insert(d.line, { id: 'x' + Date.now(), y, t: f.get('t').trim(), a: f.get('a').trim(), o: '' });
+  const d = thief(); addTokens(d, -1); insert(d.line, { id: 'x' + Date.now(), y, t: f.get('t').trim(), a: f.get('a').trim(), o: '' });
   dlg.close(); checkEnd(); persist(); render();
 });
 
@@ -406,22 +437,26 @@ const setupActs = {
   expert: d => toggle(cfg.teams[d.i].expert, +d.v),
   tol: d => { cfg.teams[d.i].tol = +d.v; },
   goal: d => { cfg.goal = +d.v; }, tokens: d => { cfg.tokens = +d.v; }, share: d => { cfg.share = +d.v; }, depth: d => { cfg.depth = +d.v; },
-  naming: d => { cfg.naming = +d.v; }, steal: d => { cfg.steal = d.v === '1'; }, culture: d => { cfg.culture = d.v === '1'; },
+  naming: d => { cfg.naming = +d.v; }, steal: d => { cfg.steal = d.v === '1'; }, buyrule: d => { cfg.buy = d.v; },
+  addteam: () => { if (canAdd(cfg)) addTeam(cfg); }, delteam: d => { if (canRemove(cfg)) cfg.teams.splice(+d.i, 1); }, culture: d => { cfg.culture = d.v === '1'; },
   unban: () => { banned.clear(); save('banned', []); },
 };
 const gameActs = { // true = vorher Schnappschuss für "Schritt zurück"
-  lock: [true, () => { if (canSteal()) G.phase = 'steal'; else revealSong(); }],
+  lock: [true, () => { if (canSteal()) { G.phase = 'steal'; G.thief = thieves()[0]; } else revealSong(); }],
   reveal: [true, revealSong],
   next: [true, finishTurn],
   skip: [true, () => { addTokens(active(), -1); G.gap = null; G.song = draw(active()); setAudio(); }],
-  freeskip: [true, () => { G.gap = G.steal = null; G.phase = 'listen'; G.song = draw(active()); setAudio(); }],
-  buy: [true, () => { const a = active(); addTokens(a, -BUY); G.gap = null; insert(a.line, draw(a)); checkEnd(); }],
-  gap: [false, d => { const v = +d.v; if (G.phase === 'steal') G.steal = G.steal === v ? null : v; else G.gap = v; }],
+  freeskip: [true, () => { G.gap = G.thief = null; G.steals = {}; G.phase = 'listen'; G.song = draw(active()); setAudio(); }],
+  buy: [true, () => { const a = active(); addTokens(a, -BUY); G.gap = null;
+    if (G.cfg.buy === 'cur') { G.result = { ok: true, tolerance: false, stolen: null, bought: true }; G.phase = 'reveal'; } // Zug endet nach "Weiter"
+    else { insert(a.line, draw(a)); checkEnd(); } }],
+  thief: [false, d => { G.thief = +d.v; }],
+  gap: [false, d => { const v = +d.v; if (G.phase !== 'steal') G.gap = v; else if (G.steals[G.thief] === v) delete G.steals[G.thief]; else G.steals[G.thief] = v; }],
   named: [false, d => { G.named = d.v; }],
   ban: [false, () => { banned.add(G.song.id); save('banned', [...banned]); }],
-  physmiss: [true, () => addTokens(rival(), -1)],
-  physknow: [true, () => addTokens(rival(), 2)],
-  physdone: [true, () => { G.active = 1 - G.active; beginTurn(); }],
+  physmiss: [true, () => addTokens(thief(), -1)],
+  physknow: [true, () => addTokens(thief(), 2)],
+  physdone: [true, () => { G.active = others()[0]; beginTurn(); }],
 };
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;

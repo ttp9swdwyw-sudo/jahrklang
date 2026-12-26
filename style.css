@@ -1,5 +1,5 @@
 :root {
-  --red: #c4301c; --blue: #1f4bc9; --green: #0a6b50;
+  --red: #c4301c; --blue: #1f4bc9; --green: #0a6b50; --violet: #6b2d96;
   --ink: #15171f; --soft: #565b6b; --ground: #e9ebf1; --edge: #c9cddb; --sun: #ffd23e;
   --num: "DIN Condensed", "Avenir Next Condensed", "Bahnschrift", "Arial Narrow", sans-serif;
   --sl: 120px; /* Kantenlaenge einer Plattenhuelle */
@@ -51,6 +51,7 @@ p > .bi { display: flex; gap: 2px; }
 .setup h1 { font-size: clamp(42px, 7vw, 72px); letter-spacing: -.03em; line-height: 1; }
 .setup h1 span { color: var(--sun); white-space: nowrap; }
 .hero p { margin: 12px 0 18px; color: #d9dce7; }
+.hero .ver { margin: 14px 0 0; font-size: 14px; color: #aeb3c4; font-variant-numeric: tabular-nums; }
 .hero .seg { background: #343743; }
 .hero .seg [aria-pressed=true] { background: #fff; color: var(--ink); }
 .herodisc { position: absolute; right: -70px; top: 50%; width: 400px; margin-top: -200px; }
@@ -68,14 +69,19 @@ p > .bi { display: flex; gap: 2px; }
 .modes [aria-pressed=true] { background: var(--ink); color: #fff; box-shadow: 0 0 0 4px var(--ink); transform: translateY(-4px); }
 .modes [aria-pressed=true] > span { color: #d3d7e4; }
 .teams { display: grid; gap: 16px; }
-.teams.n2 { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
+/* zwei oder vier Teams: zwei Spalten, drei Teams: drei Spalten, wenn der Platz reicht */
+.teams:not(.n1) { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
 .teamcfg { background: #fff; border-radius: 14px; padding: 0 20px 18px; overflow: hidden; --tc: var(--red); min-width: 0; }
-.teamcfg.c1 { --tc: var(--blue); } .teamcfg.c2 { --tc: var(--green); }
+.teamcfg.c1 { --tc: var(--blue); } .teamcfg.c2 { --tc: var(--green); } .teamcfg.c3 { --tc: var(--violet); }
 .teamcfg input { display: block; width: calc(100% + 40px); margin: 0 -20px; border: 0; border-radius: 0; background: var(--tc); color: #fff; font-size: 24px; font-weight: 700; padding: 14px 20px; }
 .teamcfg input::placeholder { color: #fff; opacity: 1; }
 .teamcfg h3 { margin: 18px 0 8px; }
 .teamcfg p { color: var(--soft); font-size: 15px; margin: -4px 0 10px; }
-.teamcfg .count { margin: 16px 0 0; }
+.teamcfg { display: flex; flex-direction: column; align-items: flex-start; }
+.teams.n4 { grid-template-columns: repeat(auto-fit, minmax(max(330px, 40%), 1fr)); }
+.teamfoot { margin-top: auto; padding-top: 16px; width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.teamcfg .count { margin: 0; }
+.addteam { margin-top: 16px; }
 .seg { display: inline-flex; background: var(--ground); border-radius: 10px; padding: 3px; flex-wrap: wrap; }
 .seg button { background: none; min-height: 44px; padding: 6px 15px; border-radius: 8px; font-weight: 600; }
 .seg [aria-pressed=true] { background: var(--ink); color: #fff; }
@@ -90,7 +96,7 @@ p > .bi { display: flex; gap: 2px; }
 
 /* Spiel: die Wandfarbe zeigt, wer dran ist */
 .game { min-height: 100vh; min-height: 100dvh; background: var(--red); color: #fff; padding: max(14px, env(safe-area-inset-top)) 22px max(20px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 16px; position: relative; overflow: hidden; }
-.game.c1 { background: var(--blue); } .game.c2 { background: var(--green); }
+.game.c1 { background: var(--blue); } .game.c2 { background: var(--green); } .game.c3 { background: var(--violet); }
 .bar { display: flex; gap: 10px; align-items: stretch; flex-wrap: wrap; }
 .score { padding: 8px 14px; border-radius: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; background: rgb(0 0 0 / .22); }
 .score.act { background: #fff; color: var(--ink); }
@@ -155,6 +161,8 @@ p > .bi { display: flex; gap: 2px; }
 .gap { width: 46px; height: calc(var(--sl) - 8px); min-height: 0; margin-top: 4px; padding: 0; border-radius: 4px; background: rgb(0 0 0 / .18); border: 2px dashed rgb(255 255 255 / .75); color: #fff; font: 700 52px/1 var(--num); flex: none; }
 .gap::before { content: "+"; font-size: 28px; }
 .gap.mine, .gap.steal { width: var(--sl); height: var(--sl); margin-top: 0; border: 0; border-radius: 3px 3px 0 0; opacity: 1; box-shadow: 0 -1px 8px rgb(0 0 0 / .28), inset 5px 0 3px -2px rgb(0 0 0 / .25); color: var(--ink); }
+.gap small { display: block; font: 600 13px/1.15 "Avenir Next", "Segoe UI", system-ui, sans-serif; overflow: hidden; padding: 0 4px; }
+.gap small .bi { align-items: center; }
 .gap.mine::before, .gap.steal::before { content: none; }
 .gap.mine { background: #fff; }
 .gap.steal { background: var(--sun); }
@@ -226,3 +234,13 @@ dialog input { border: 1.5px solid #8a90a3; border-radius: 8px; padding: 11px 14
   .tag { font-size: 28px; top: calc(var(--sl) - 35px); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .confetti { display: none; } }
+
+/* drei oder vier Teams: Punktestaende kompakter, damit sie in eine Zeile passen */
+.say p + .chips { margin-top: 14px; }
+.bar.n3, .bar.n4 { gap: 8px; }
+.bar.n3 .score, .bar.n4 .score { padding: 7px 11px; gap: 2px 9px; }
+.bar.n4 .score { font-size: 15px; }
+.bar.n4 .cnt { font-size: 21px; }
+.bar.n4 .tokens { gap: 2px; }
+.bar.n4 .tokens i { width: 12px; height: 12px; }
+.teams.n3 .seg button { padding-inline: 9px; }
