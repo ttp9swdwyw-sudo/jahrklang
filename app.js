@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.5', STAND = '26.12.2026'; // bei jeder Aenderung hochzaehlen, auch ?v= in index.html
+const VERSION = '1.6', STAND = '26.12.2026'; // bei jeder Aenderung hochzaehlen, auch ?v= in index.html
 /* ---------- Grundlagen ---------- */
 const $ = s => document.querySelector(s);
 const app = $('#app'), dlg = $('#dlg'), audio = $('#audio');
@@ -305,7 +305,7 @@ function setupView() {
   const onoff = [['1', t('on')], ['0', t('off')]];
   const digital = c.teams.filter(x => !x.phys);
   return `<div class="setup">
-  <header><div class="hero"><h1>Jahrklang <span lang="zh">听年</span></h1><p>${t('tagline', { n: c.goal })}</p>${langSeg()}<p class="ver">Version ${VERSION} · ${STAND} · ${SONGS.length} Songs</p></div><div class="herodisc" aria-hidden="true">${vinyl()}</div></header>
+  <header><div class="hero"><h1>Jahrklang <span lang="zh">听年</span></h1><p>${t('tagline', { n: c.goal })}</p>${langSeg()}<p class="ver">Version ${VERSION} · ${STAND} · ${SONGS.length} Songs</p>${newer ? `<button type="button" class="plain" data-act="update">${t('update', { n: newer })}</button>` : ''}</div><div class="herodisc" aria-hidden="true">${vinyl()}</div></header>
   ${G && G.phase !== 'end' ? `<button type="button" class="big alt" data-act="resume">${t('resume')}</button>` : ''}
   <section><h2>${t('mode')}</h2><div class="modes">${['duel', 'mix', 'coop', 'hybrid'].map(m => `<button type="button" data-act="mode" data-v="${m}" aria-pressed="${c.mode === m}">${ART[m]}<b>${t('m_' + m)}</b><span>${t('m_' + m + '_d')}</span></button>`).join('')}</div></section>
   <section><h2>${t(digital.length > 1 ? 'teams' : 'team')}</h2><div class="teams n${digital.length}">${c.teams.map((x, i) => x.phys ? '' : `<div class="teamcfg c${x.c}">
@@ -428,6 +428,31 @@ dlg.addEventListener('submit', e => {
   dlg.close(); checkEnd(); persist(); render();
 });
 
+/* ---------- Aktualisierung ---------- */
+// Die App auf dem Home-Bildschirm haelt ihre Startseite gern lange fest. Darum fragt sie beim Oeffnen am Zwischenspeicher
+// vorbei nach, welche Version online ist, und laedt sich auf der Startseite selbst neu. Nie mitten im Spiel.
+let newer = '';
+const isNewer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); return x[0] !== y[0] ? x[0] > y[0] : (x[1] || 0) > (y[1] || 0); };
+async function checkUpdate() {
+  if (screen !== 'setup') return;
+  try {
+    const html = await (await fetch(location.pathname + '?t=' + Date.now(), { cache: 'no-store' })).text();
+    const v = html.match(/app\.js\?v=([\d.]+)/)?.[1];
+    if (!v || !isNewer(v, VERSION) || screen !== 'setup') return;
+    if (sessionStorage.getItem('jk_update') === v) { newer = v; return render(); } // hat schon einmal nicht geklappt: Knopf anbieten
+    sessionStorage.setItem('jk_update', v);
+    await update(v);
+  } catch { /* kein Netz: mit der vorhandenen Version weiterspielen */ }
+}
+async function update(v) {
+  await Promise.all(['./', location.pathname, 'index.html'].map(u => fetch(u, { cache: 'reload' }).catch(() => {}))); // gemerkte Startseite ersetzen
+  if (screen !== 'setup') return;
+  const q = new URLSearchParams(location.search); q.set('v', v);
+  location.replace(location.pathname + '?' + q);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+window.addEventListener('pageshow', e => { if (e.persisted) checkUpdate(); });
+
 /* ---------- Bedienung ---------- */
 const toggle = (arr, v) => arr.includes(v) ? arr.splice(arr.indexOf(v), 1) : arr.push(v);
 const setupActs = {
@@ -467,7 +492,8 @@ document.addEventListener('click', e => {
   if (act === 'menu') return menuDialog();
   if (act === 'close') return dlg.close();
   if (act === 'quit') return quitDialog();
-  if (act === 'quityes' || act === 'again') { if (dlg.open) dlg.close(); stopAudio(); G = null; hist = []; persist(); screen = 'setup'; render(); return window.scrollTo(0, 0); }
+  if (act === 'quityes' || act === 'again') { if (dlg.open) dlg.close(); stopAudio(); G = null; hist = []; persist(); screen = 'setup'; render(); checkUpdate(); return window.scrollTo(0, 0); }
+  if (act === 'update') return update(newer);
   if (act === 'physsteal') return cardDialog();
   if (act === 'undo') { const old = G.song?.id; G = JSON.parse(hist.pop()); G.used = [...new Set([...G.used, ...load('played', [])])]; if (G.song?.id !== old) setAudio(); dlg.close(); persist(); return render(); }
   if (act === 'resume') { screen = 'game'; setAudio(); render(); return window.scrollTo(0, 0); }
@@ -483,3 +509,4 @@ document.addEventListener('input', e => { const i = e.target.dataset.name; if (i
 
 if (G && G.phase !== 'end') screen = 'setup'; else G = null;
 render();
+checkUpdate();

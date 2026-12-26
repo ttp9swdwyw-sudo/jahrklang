@@ -52,6 +52,7 @@ p > .bi { display: flex; gap: 2px; }
 .setup h1 span { color: var(--sun); white-space: nowrap; }
 .hero p { margin: 12px 0 18px; color: #d9dce7; }
 .hero .ver { margin: 14px 0 0; font-size: 14px; color: #aeb3c4; font-variant-numeric: tabular-nums; }
+.hero .ver + .plain { margin-top: 10px; }
 .hero .seg { background: #343743; }
 .hero .seg [aria-pressed=true] { background: #fff; color: var(--ink); }
 .herodisc { position: absolute; right: -70px; top: 50%; width: 400px; margin-top: -200px; }
